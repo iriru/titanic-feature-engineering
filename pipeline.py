@@ -346,6 +346,34 @@ plt.figure(); shap.summary_plot(sv, Xp, plot_type="bar", show=False, plot_size=(
 plt.tight_layout(); plt.savefig("figs/shap_bar.png", dpi=150); plt.close()
 pd.Series(np.abs(sv).mean(0), index=Xp.columns).sort_values(ascending=False).to_csv("results/shap_mean_abs.csv", header=["mean_abs_shap"])
 
+# AutoML 비교 (FLAML) 
+# 재현성을 위해 시간 제한 대신 반복 횟수(max_iter)를 고정
+try:
+    from flaml import AutoML
+    _raw_cols = ["Pclass", "Sex", "Age", "SibSp", "Parch", "Fare", "Embarked"]
+    _fe_cols = _raw_cols + ["HasCabin", "FamilySize", "IsAlone", "FarePerPerson", "Title", "AgeGroup"]
+    def _cat(X):
+        X = X.copy()
+        for c in X.columns:
+            if X[c].dtype == object or str(X[c].dtype).startswith("str"): X[c] = X[c].astype("category")
+        return X
+    auto_rows = []
+    for name, cols in [("AutoML-원본 변수", _raw_cols), ("AutoML-FE 변수(파생 포함)", _fe_cols)]:
+        am = AutoML()
+        am.fit(_cat(Xtr[cols]), ytr, task="classification", metric="roc_auc", eval_method="cv", n_splits=5,
+               estimator_list=["lgbm", "xgboost", "rf", "extra_tree", "lrl1"], max_iter=100, time_budget=-1,
+               seed=SEED, n_jobs=1, verbose=0)
+        p = am.predict(_cat(Xte[cols])); pr = am.predict_proba(_cat(Xte[cols]))[:, 1]
+        auto_rows.append({"setting": name, "n_features": len(cols), "best_model": am.best_estimator, "cv_auc": 1 - am.best_loss,
+                          "acc": accuracy_score(yte, p), "prec": precision_score(yte, p), "rec": recall_score(yte, p),
+                          "f1": f1_score(yte, p), "auc": roc_auc_score(yte, pr),
+                          "best_config": json.dumps({k: (float(v) if isinstance(v, (np.floating, float)) else (int(v) if isinstance(v, (np.integer,)) else v))
+                                                     for k, v in am.best_config.items()})})
+        print(name, am.best_estimator, round(1 - am.best_loss, 4), "holdout acc", round(accuracy_score(yte, p), 4), flush=True)
+    pd.DataFrame(auto_rows).to_csv("results/automl_holdout.csv", index=False)
+except ImportError:
+    print("flaml이 설치되어 있지 않아 AutoML 비교를 건너뜁니다 (pip install flaml)")
+
 json.dump({"shape": list(raw.shape), "n_features_ohe": int(Xt.shape[1]), "K": K,
            "train_n": len(Xtr), "test_n": len(Xte), **{k: (v if not isinstance(v, np.generic) else v.item()) for k, v in surv.items() if k == "survival_rate"},
            "by_sex": surv["by_sex"], "by_pclass": {str(k): v for k, v in surv["by_pclass"].items()}},
